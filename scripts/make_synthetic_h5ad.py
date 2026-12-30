@@ -68,6 +68,12 @@ def make_synthetic_data(
         var=rna_var,
     )
 
+    # Draw the held-out noise last so training data stay identical for a fixed seed.
+    rna_test = rna_centers[y_test] + np.maximum(0, X_met_test @ cross_modal_weight)
+    rna_test += rng.normal(0, 0.15, size=rna_test.shape)
+    truth = pd.DataFrame(np.maximum(0, rna_test), index=test_ids, columns=rna_var.index)
+    truth.to_csv(output_dir / "ground_truth.csv", index_label="id")
+
     met_train.write_h5ad(output_dir / "adata_met_train.h5ad")
     met_test.write_h5ad(output_dir / "adata_met_test.h5ad")
     rna_train.write_h5ad(output_dir / "adata_rna_train.h5ad")

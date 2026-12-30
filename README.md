@@ -1,101 +1,72 @@
-# Single-Cell Cross-Modal Translation
+# Single-cell cross-modal translation
 
-Interpretable prototype-residual pipeline for predicting single-cell RNA expression from DNA methylation features.
+Does a residual network improve on a cell-type prototype when predicting RNA expression from methylation? On this **synthetic test set**, the best observed improvement in overall Pearson correlation was only 0.000059. The demo's default residual weight of 0.4 performed slightly worse than the prototype alone.
 
-This repository implements a compact research-style workflow for **single-cell cross-modal translation**. The core task is to infer an RNA expression matrix when only the DNA methylation modality is observed. Instead of directly fitting a black-box neural network from methylation features to thousands of RNA genes, the pipeline decomposes the prediction into a biologically interpretable **cell-type prototype component** and a neural **residual correction component**.
+![Synthetic test scores for in-sample and five-fold training prototypes. Both peak near a weight of 0.2, then lose ground against the baseline.](outputs/ablation_alpha.png)
 
-## Motivation
+[All 12 runs and metric distributions](outputs/ablation_alpha.csv) · [Reproduce the experiment](#3-reproduce-the-experiment) · [Method](METHOD.md) · [Data format](DATA.md)
 
-Single-cell multi-omics data provide complementary views of cellular state. DNA methylation reflects regulatory and epigenetic structure, while RNA expression captures the downstream transcriptional state. In practice, one modality may be missing, expensive to measure, or available only for a subset of cells. Cross-modal translation asks whether the observed modality can be used to reconstruct the missing one.
+## 1. How much does the residual help?
 
-This project focuses on the mapping:
-
-$$
-X^{\mathrm{met}}_i \longrightarrow Y^{\mathrm{rna}}_i,
-$$
-
-where $$X^{\mathrm{met}}_i$$ denotes methylation features for cell $$i$$ and $$Y^{\mathrm{rna}}_i$$ denotes its RNA expression vector.
-
-## Method Overview
-
-The pipeline follows a prototype-residual design:
-
-1. **Methylation representation**: impute missing values, remove zero-variance features, standardize features, and project methylation data into a low-dimensional PCA space.
-2. **Soft cell-type inference**: train a methylation-based classifier to estimate each cell's probability over major cell types.
-3. **RNA prototype reconstruction**: compute the mean RNA expression profile for each major cell type and use soft probabilities to form a first-stage RNA prediction.
-4. **Residual neural correction**: train a residual MLP to learn the remaining cell-level variation not explained by cell-type prototypes.
-5. **Non-negative post-processing**: clip predicted expression values to satisfy the non-negativity of RNA expression measurements.
-
-The final prediction is:
+The first stage estimates cell-type probabilities from methylation and uses them to mix the mean RNA profiles of the training types. The second stage predicts the residual from the same methylation representation. At $\alpha=0$ only the prototype contributes to the final prediction.
 
 $$
-\begin{aligned}
-\widehat{Y}_{\mathrm{test}}
-&=
-P_{\mathrm{test}} C
-+
-\alpha g_{\theta}\!\left(Z_{\mathrm{test}}\right).
-\end{aligned}
+\widehat{Y}_{\mathrm{test}} = \max\left(0, P_{\mathrm{test}} C + \alpha g_{\theta}(Z_{\mathrm{test}})\right).
 $$
 
-where $P_{\mathrm{test}}$ is the soft cell-type probability matrix, $C$ is the RNA prototype matrix, $Z_{\mathrm{test}}$ is the PCA representation of methylation features, $g_{\theta}$ is the residual neural network, and $\alpha$ controls the residual correction strength.
+The [ablation script](scripts/run_ablation.py) compares two ways of building the training residuals. **In-sample** uses the same cells to fit and predict the training prototypes. **Five-fold out-of-fold (OOF)** excludes each held fold from both classifier fitting and the RNA means. Both use all training cells to predict test prototypes, so their scores agree at $\alpha=0$.
 
-## Why This Design Is Useful
+| Residual weight | In-sample Pearson ↑ | In-sample RMSE ↓ | OOF Pearson ↑ | OOF RMSE ↓ |
+|---:|---:|---:|---:|---:|
+| 0.0 | 0.964388 | 0.395389 | 0.964388 | 0.395389 |
+| 0.2 | 0.964447 | 0.395066 | 0.964446 | 0.395074 |
+| 0.4 | 0.964344 | 0.395632 | 0.964338 | 0.395667 |
+| 0.6 | 0.964079 | 0.397083 | 0.964064 | 0.397163 |
+| 0.8 | 0.963653 | 0.399409 | 0.963626 | 0.399552 |
+| 1.0 | 0.963066 | 0.402594 | 0.963025 | 0.402815 |
 
-A direct neural regression model must learn both coarse cell-type identity and fine-grained cell-level deviations in one step. This is difficult because RNA output is high-dimensional and single-cell data are noisy. The prototype-residual design separates these two sources of signal:
+At 0.2, RMSE fell by 0.000323 in-sample and 0.000315 with OOF. At 0.4 and above, both protocols lost ground on both metrics. The [generator](scripts/make_synthetic_h5ad.py) gives each type a shared center in each modality. That structure may explain why prototypes already do well.
 
-- the **prototype term** captures cell-type-level transcriptional structure;
-- the **residual term** captures intra-type heterogeneity, transitional states, and methylation-associated deviations.
+These comparisons use one seed and one test matrix. The small differences provide limited evidence for adding a residual network. Selecting 0.2 on this test set would require a fresh evaluation to estimate its performance. No biological or external benchmark result is claimed.
 
-This makes the model more interpretable than a pure end-to-end regressor while still allowing nonlinear correction through a neural network.
+## 2. Which data can the model see?
 
-## Repository Structure
+| `--preprocess_mode` | Where the transforms are fitted |
+|---|---|
+| `train_only` (default, all 12 runs) | Training methylation values only. Apply the fitted imputation, variance filter, standardization and PCA to test cells. |
+| `transductive` | Combined training and test methylation values. Use this setting only where test inputs may inform the transforms, and report it explicitly. |
 
-```text
-.
-├── README.md
-├── METHOD.md
-├── DATA.md
-├── requirements.txt
-├── LICENSE
-├── .gitignore
-├── src/
-│   └── cross_modal_translation_pipeline.py
-└── scripts/
-    ├── make_synthetic_h5ad.py
-    └── run_demo.sh
-```
+Both modes align shared feature IDs. The prediction pipeline never reads the synthetic test RNA file. The evaluator reads it only after predictions are saved.
 
-## Quick Start
+`--prototype_folds` controls the supervised prototype stage separately. The OOF option still shares preprocessing across training folds. The neural network's early-stopping split is drawn **after** training prototypes are built, so its loss is only an internal checkpoint criterion. See [the method and limitations](METHOD.md).
 
-Create a Python environment:
+## 3. Reproduce the experiment
+
+Run from the repository root. The full comparison uses CPU, seed 42, 300 training cells, 80 test cells, five synthetic types, 600 methylation features and 120 RNA outputs. Each fit uses 64 principal components, hidden width 128, two residual blocks, batches of 32 and up to 20 epochs.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+bash scripts/run_ablation.sh
 ```
 
-Run a synthetic demo:
+The script generates inputs and checkpoints in a temporary directory. It rewrites [the CSV](outputs/ablation_alpha.csv) and [the two-panel plot](outputs/ablation_alpha.png). The checked-in run used Python 3.12, NumPy 2.3.5, SciPy 1.18.1, scikit-learn 1.10.0 and PyTorch 2.16.0. Other versions and hardware can change the final digits.
+
+### Score one prediction file
 
 ```bash
 bash scripts/run_demo.sh
+python src/evaluate.py outputs/demo_submission.csv data/synthetic/ground_truth.csv \
+  --output outputs/demo_metrics.csv
 ```
 
-The demo creates small synthetic AnnData files under `data/synthetic/` and writes predictions to `outputs/demo_submission.csv`.
+The demo uses the available device automatically, in-sample prototypes and $\alpha=0.4$. The [evaluator](src/evaluate.py) aligns the two matrices by cell and gene ID. It prints and saves overall Pearson, Spearman, RMSE and MAE, plus distributions of correlations across genes and across cells. See [the CSV schema](DATA.md#evaluation-files).
 
-## Running on Real Data
+### Use other local inputs
 
-Place local data files under `data/raw/`:
-
-```text
-data/raw/adata_rna_train.h5ad
-data/raw/adata_met_train.h5ad
-data/raw/adata_met_test.h5ad
-```
-
-Then run:
+The repository contains no original course data. The [pipeline](src/cross_modal_translation_pipeline.py) accepts three local AnnData files in the [documented format](DATA.md).
 
 ```bash
 python src/cross_modal_translation_pipeline.py \
@@ -104,28 +75,7 @@ python src/cross_modal_translation_pipeline.py \
   --met_test data/raw/adata_met_test.h5ad \
   --output outputs/submission.csv \
   --model_path models/residual_expression_net.pt \
-  --pca_components 512 \
-  --hidden_dim 1024 \
-  --n_blocks 3 \
-  --epochs 120 \
-  --batch_size 32 \
-  --residual_weight 0.4
+  --preprocess_mode train_only --prototype_folds 1 --residual_weight 0.4
 ```
 
-See [`DATA.md`](DATA.md) for input schema details and [`METHOD.md`](METHOD.md) for the full methodology.
-
-## Notes on Data Availability
-
-This repository does not include the original course or benchmark data, because such datasets may have redistribution restrictions. The repository includes a synthetic-data generator only for testing the code path and demonstrating the expected file format.
-
-## Skills Demonstrated
-
-- Single-cell multi-omics data handling with AnnData.
-- Cross-modal prediction from DNA methylation to RNA expression.
-- Prototype-based interpretable modeling.
-- Residual neural network design with PyTorch.
-- Leakage-aware preprocessing and reproducible command-line experiments.
-
-## License
-
-MIT License.
+[MIT License](LICENSE)

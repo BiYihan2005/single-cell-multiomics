@@ -39,7 +39,7 @@ from sklearn.decomposition import PCA
 from sklearn.feature_selection import VarianceThreshold
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 
 
@@ -225,6 +225,7 @@ def build_cell_type_prototypes(
     met_train: ad.AnnData,
     major_type_col: str,
     seed: int,
+    prototype_folds: int = 1,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
     """Train a soft cell-type classifier and build RNA prototype predictions."""
     label_encoder = LabelEncoder()
@@ -250,9 +251,23 @@ def build_cell_type_prototypes(
         prototype_expression[type_id] = Y_train[mask].mean(axis=0)
 
     Y_train_proto = train_prob @ prototype_expression
+    if prototype_folds != 1:
+        if prototype_folds < 2 or np.bincount(y_type).min() < prototype_folds:
+            raise ValueError("Each type must have at least prototype_folds examples.")
+        folds = StratifiedKFold(prototype_folds, shuffle=True, random_state=seed)
+        for fit, held in folds.split(Z_train, y_type):
+            # Both the class probabilities and RNA means exclude each held cell.
+            classifier.fit(Z_train[fit], y_type[fit])
+            train_prob[held] = classifier.predict_proba(Z_train[held])
+            centers = np.stack([
+                Y_train[fit[y_type[fit] == k]].mean(axis=0) for k in range(n_types)
+            ])
+            Y_train_proto[held] = train_prob[held] @ centers
+    # test_prob and prototype_expression were computed using the full training set.
     Y_test_proto = test_prob @ prototype_expression
 
     summary = {
+        "prototype_folds": prototype_folds,
         "n_cell_types": int(n_types),
         "cell_types": [str(x) for x in label_encoder.classes_],
         "prototype_shape": list(prototype_expression.shape),
@@ -428,6 +443,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
         met_train=met_train,
         major_type_col=args.major_type_col,
         seed=args.seed,
+        prototype_folds=args.prototype_folds,
     )
 
     residual_train = Y_train - Y_train_proto
@@ -489,7 +505,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
     print(f"Run summary saved to: {summary_path}")
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Prototype-residual cross-modal translation from methylation to RNA expression."
     )
@@ -505,6 +521,8 @@ def parse_args() -> argparse.Namespace:
         choices=["train_only", "transductive"],
         help="How to fit unsupervised methylation preprocessing transforms.",
     )
+    parser.add_argument("--prototype_folds", type=int, default=1,
+                        help="1 for in-sample training prototypes or >=2 for stratified cross-fitting.")
     parser.add_argument("--pca_components", type=int, default=512, help="Number of methylation PCA components.")
     parser.add_argument("--hidden_dim", type=int, default=1024, help="Hidden dimension of residual MLP.")
     parser.add_argument("--n_blocks", type=int, default=3, help="Number of residual blocks.")
@@ -525,7 +543,7 @@ def parse_args() -> argparse.Namespace:
         help="Clip final expression predictions to non-negative values.",
     )
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
