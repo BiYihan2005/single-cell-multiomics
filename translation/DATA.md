@@ -59,7 +59,7 @@ Methylation features are also aligned between training and test methylation matr
 
 ## Synthetic Demo Data
 
-Generate synthetic inputs and a separate evaluation target from the repository root.
+Run this command from the `translation/` directory to generate synthetic inputs and a separate evaluation target.
 
 ```bash
 python scripts/make_synthetic_h5ad.py --output_dir data/synthetic
